@@ -252,7 +252,12 @@ if [ ! -f "${toolDir}.complete" ]; then
 			;;
 		*.zip)
 			mkdir --parents "${toolDir%/*}"
-			unzip -q "$tmpFile" -d "${toolDir%/*}"
+			if command -v unzip > /dev/null; then
+				unzip -q "$tmpFile" -d "${toolDir%/*}"
+			else
+				# Windows runners have lost "unzip" (https://github.com/actions/runner-images/issues/15504), but still have 7-Zip
+				7z x -y -bd -o"${toolDir%/*}" "$tmpFile" > /dev/null
+			fi
 			mv "${toolDir%/*}/go" "$toolDir"
 			;;
 	esac
