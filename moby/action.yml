@@ -3,7 +3,9 @@ description: 'Install "docker" from builds by Tianon (https://apt.tianon.xyz/mob
 runs:
   using: 'composite'
   steps:
-    - run: |
+    # TODO create Windows builds of Moby (and publish them somewhere), then install them here too instead of limiting this to Linux
+    - if: runner.os == 'Linux'
+      run: |
         # on a fresh VM the first read of apt's lists and of dpkg's database comes cold off the disk and takes seconds, and the install blocks on both: apt rebuilds its cache from the lists when it starts, and dpkg reads its database before it unpacks anything
         # so read them now, in the background and in parallel, while the network-bound steps run (nothing waits for this, and it only reads)
         { find /var/lib/apt/lists -maxdepth 1 -type f -print0 | xargs -0 -r -P4 -n8 cat; } > /dev/null 2>&1 &
