@@ -48,7 +48,8 @@ fi
 # https://github.com/actions/checkout/blob/9f265659d3bb64ab1440b03b12f4d47a24320917/src/git-directory-helper.ts#L90-L124
 : clean "${INPUT_CLEAN=true}"
 if _truthy "$INPUT_CLEAN" && [ -e "$path" ]; then
-	if ! git -C "$path" clean -ffdx || ! git -C "$path" reset --hard HEAD; then
+	# (only a repository can be cleaned: the directory a runner gives us is there, and empty, and "git clean" in it can only say "fatal: not a git repository" before we delete what is in it anyhow)
+	if [ ! -e "$path/.git" ] || ! git -C "$path" clean -ffdx || ! git -C "$path" reset --hard HEAD; then
 		find "$path" -mindepth 1 -delete
 	fi
 fi
@@ -63,7 +64,10 @@ host="${host%/}"
 
 : repository "${INPUT_REPOSITORY:=$GITHUB_REPOSITORY}"
 
-git remote remove origin || :
+# (a fresh repository has no "origin" to remove, and "git remote remove" would say "error: No such remote" about that)
+if git remote get-url origin > /dev/null 2>&1; then
+	git remote remove origin
+fi
 git remote add origin "$host/$INPUT_REPOSITORY.git"
 
 # https://github.com/actions/checkout/blob/9f265659d3bb64ab1440b03b12f4d47a24320917/src/git-command-manager.ts#L458-L464 (tryDisableAutomaticGarbageCollection)
