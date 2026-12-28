@@ -242,9 +242,9 @@ if [ -n "$maybeFetchAgain" ]; then
 			refs/heads/*)
 				# https://github.com/actions/checkout/blob/9f265659d3bb64ab1440b03b12f4d47a24320917/src/git-command-manager.ts#L104-L113 (branchExists)
 				if \
-					remote="$(git branch --list --remote "origin/${ref#ref/heads/}")" \
+					remote="$(git branch --list --remote "origin/${ref#refs/heads/}")" \
 					&& [ -n "$remote" ] \
-					&& revParse="$(git rev-parse "refs/remotes/origin/${ref#ref/heads/}")" \
+					&& revParse="$(git rev-parse "refs/remotes/origin/${ref#refs/heads/}")" \
 					&& [ "$commit" = "$revParse" ] \
 				; then
 					skipFetch=1
