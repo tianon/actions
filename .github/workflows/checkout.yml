@@ -265,3 +265,25 @@ jobs:
             echo >&2 'error: cleanup failed to remove credentials'
             exit 1
           fi
+
+      # test checking out again over persisted credentials: git must not end up sending two sets of them (GitHub refuses that), and persist-credentials: false must then leave none
+      - uses: $/checkout/composite
+        with:
+          path: test/checkout/composite/again
+          persist-credentials: true
+      - uses: $/checkout/composite
+        with:
+          path: test/checkout/composite/again
+          persist-credentials: true
+      - uses: $/checkout/composite
+        with:
+          path: test/checkout/composite/again
+      - run: |
+          if git -C test/checkout/composite/again config --local --get-regexp '^includeif' 2>/dev/null | grep --quiet 'git-credentials-'; then
+            echo >&2 'error: credentials were not cleaned up with persist-credentials: false'
+            exit 1
+          fi
+          if [ -n "$(find "$RUNNER_TEMP" -maxdepth 1 -name 'git-credentials-*.config')" ]; then
+            echo >&2 'error: an earlier checkout left its credentials file behind'
+            exit 1
+          fi

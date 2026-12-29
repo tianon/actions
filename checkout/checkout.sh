@@ -80,25 +80,50 @@ if _truthy "$INPUT_LFS"; then
 	git lfs install --local
 fi
 
-# TODO creds handling was revamped in v6 / df4cb1c069e1874edd31b4311f1884172cec0e10 -- we need to update checkout/.upstream after we review https://github.com/actions/checkout/compare/9f265659d3bb64ab1440b03b12f4d47a24320917..v6#diff-3d2b59189eeedc2d428ddd632e97658fe310f587f7cb63b01f9b98ffc11c0197 down and make sure this is all that needed to update for v6
-if [ -n "${INPUT_TOKEN:+x}" ]; then
-	# write credentials to a file in RUNNER_TEMP; reference it via includeIf.gitdir: so the token never appears as a git config value or process argument
-	# https://github.com/actions/checkout/blob/df4cb1c069e1874edd31b4311f1884172cec0e10/src/git-auth-helper.ts#L326-L410
+_forgetCredentials() {
+	local key file
+	for key in \
+		"includeIf.gitdir:${gitDir}.path" \
+		"includeIf.gitdir:${gitDir}/worktrees/*.path" \
+		"includeIf.gitdir:${hostGitDir}.path" \
+		"includeIf.gitdir:${hostGitDir}/worktrees/*.path" \
+	; do
+		# the file goes too, since nothing would be left to say where it is
+		file="$(git config --local --get "$key" || :)"
+		case "${file##*/}" in
+			# (by name, because RUNNER_TEMP has a different path inside the Docker action than it does on the host)
+			git-credentials-*.config) rm -f "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/${file##*/}" ;;
+		esac
+		git config --local --unset "$key" || :
+	done
+}
+
+# write our header to a file in RUNNER_TEMP; reference it via includeIf.gitdir: so the token never appears as a git config value or process argument
+# https://github.com/actions/checkout/blob/df4cb1c069e1874edd31b4311f1884172cec0e10/src/git-auth-helper.ts#L326-L410
+_writeCredentials() {
 	credsConfig="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/git-credentials-XXXXXXXXXX.config")"
+	# however we exit, these go away again unless we get as far as deciding they should stay
+	trap '_forgetCredentials; rm -f "$credsConfig"' EXIT # macOS has no GNU coreutils
 	if [ -n "$chown" ]; then
 		# TODO delete this (and gosu bits above) when we're composite
 		chown "$chown" "$credsConfig"
 	fi
 	set +x
-	b64token="$(tr -d '\n' <<<"x-access-token:$INPUT_TOKEN" | base64 --wrap=0)"
-	printf '[http "%s/"]\n\textraheader = AUTHORIZATION: basic %s\n' "$host" "$b64token" > "$credsConfig"
-	unset b64token
+	printf '[http "%s/"]\n\textraheader = %s\n' "$host" "$authHeader" > "$credsConfig"
 	set -x
 
-	gitDir="$(git rev-parse --absolute-git-dir)"
-	gitDir="$(readlink -f "$gitDir")" # -f instead of --canonicalize for macOS's sake (no GNU coreutils)
 	git config --local "includeIf.gitdir:${gitDir}.path" "$credsConfig"
 	git config --local "includeIf.gitdir:${gitDir}/worktrees/*.path" "$credsConfig"
+	hostCredsConfig="/home/runner/work/_temp/${credsConfig##*/}"
+	git config --local "includeIf.gitdir:${hostGitDir}.path" "$hostCredsConfig"
+	git config --local "includeIf.gitdir:${hostGitDir}/worktrees/*.path" "$hostCredsConfig"
+}
+
+# TODO creds handling was revamped in v6 / df4cb1c069e1874edd31b4311f1884172cec0e10 -- we need to update checkout/.upstream after we review https://github.com/actions/checkout/compare/9f265659d3bb64ab1440b03b12f4d47a24320917..v6#diff-3d2b59189eeedc2d428ddd632e97658fe310f587f7cb63b01f9b98ffc11c0197 down and make sure this is all that needed to update for v6
+credsConfig=
+if [ -n "${INPUT_TOKEN:+x}" ]; then
+	gitDir="$(git rev-parse --absolute-git-dir)"
+	gitDir="$(readlink -f "$gitDir")" # -f instead of --canonicalize for macOS's sake (no GNU coreutils)
 
 	# best-effort host-side entries so that regular (non-container) job steps also get credentials when persist-credentials: true
 	# we can't know the real host paths from inside the container, so we assume the standard GitHub-hosted runner layout:
@@ -109,9 +134,30 @@ if [ -n "${INPUT_TOKEN:+x}" ]; then
 	# TODO https://github.com/actions/runner/issues/1478
 	repoName="${INPUT_REPOSITORY##*/}"
 	hostGitDir="/home/runner/work/${repoName}/${repoName}${INPUT_PATH:+/${INPUT_PATH#/}}/.git"
-	hostCredsConfig="/home/runner/work/_temp/${credsConfig##*/}"
-	git config --local "includeIf.gitdir:${hostGitDir}.path" "$hostCredsConfig"
-	git config --local "includeIf.gitdir:${hostGitDir}/worktrees/*.path" "$hostCredsConfig"
+
+	# an earlier checkout of this directory may have persisted its credentials, and git would send those as well as ours, which GitHub refuses
+	_forgetCredentials
+
+	set +x
+	b64token="$(tr -d '\n' <<<"x-access-token:$INPUT_TOKEN" | base64 --wrap=0)"
+	# https://github.com/actions/checkout/blob/df4cb1c069e1874edd31b4311f1884172cec0e10/src/git-auth-helper.ts#L58-L62 (the runner only knows to mask the token itself)
+	echo "::add-mask::$b64token"
+	authHeader="AUTHORIZATION: basic $b64token"
+	unset b64token
+
+	# hand git the header through its environment, so that nothing secret goes to disk unless it has to outlive us (persist-credentials)
+	configIndex="${GIT_CONFIG_COUNT:-0}" # after whatever the caller already has there
+	export "GIT_CONFIG_KEY_$configIndex=http.$host/.extraheader" "GIT_CONFIG_VALUE_$configIndex=$authHeader" "GIT_CONFIG_COUNT=$((configIndex + 1))"
+
+	# git before 2.31 ignores those variables, so there we need the file for our own fetching too
+	envAuth=
+	if [ "$(git config --get "http.$host/.extraheader" || :)" = "$authHeader" ]; then
+		envAuth=1
+	fi
+	set -x
+	if [ -z "$envAuth" ]; then
+		_writeCredentials
+	fi
 fi
 
 # calculate ref (and commit)
@@ -349,7 +395,7 @@ git "${checkoutArgs[@]}"
 # https://github.com/actions/checkout/blob/9f265659d3bb64ab1440b03b12f4d47a24320917/src/git-source-provider.ts#L235-L258
 : submodules "${INPUT_SUBMODULES=false}"
 if _truthy "$INPUT_SUBMODULES" || [ "$INPUT_SUBMODULES" = 'recursive' ]; then
-	# TODO configureGlobalAuth
+	# (our credentials reach these through the environment; TODO they don't on git before 2.31, which would need configureGlobalAuth)
 
 	submoduleRecursive=()
 	if [ "$INPUT_SUBMODULES" = 'recursive' ]; then
@@ -389,20 +435,19 @@ fi
 
 # TODO replicate checkCommitInfo safety checks?  https://github.com/actions/checkout/blob/9f265659d3bb64ab1440b03b12f4d47a24320917/src/git-source-provider.ts#L267-L276
 
+if [ -n "${INPUT_TOKEN:+x}" ]; then
+	: persist-credentials "${INPUT_PERSIST_CREDENTIALS=false}"
+	if _truthy "$INPUT_PERSIST_CREDENTIALS"; then
+		if [ -z "$credsConfig" ]; then
+			_writeCredentials
+		fi
+		trap - EXIT # they stay
+	fi
+fi
+
 if [ -n "$chown" ]; then
 	echo "::group::chown $chown $path"
 	# TODO delete this (and gosu bits above) when we're composite
 	chown --recursive --changes "$chown" .
 	echo '::endgroup::'
-fi
-
-if [ -n "${INPUT_TOKEN:+x}" ]; then
-	: persist-credentials "${INPUT_PERSIST_CREDENTIALS=false}"
-	if ! _truthy "$INPUT_PERSIST_CREDENTIALS"; then
-		rm -f "$credsConfig" # macOS has no GNU coreutils
-		git config --local --unset "includeIf.gitdir:${gitDir}.path" || :
-		git config --local --unset "includeIf.gitdir:${gitDir}/worktrees/*.path" || :
-		git config --local --unset "includeIf.gitdir:${hostGitDir}.path" || :
-		git config --local --unset "includeIf.gitdir:${hostGitDir}/worktrees/*.path" || :
-	fi
 fi

@@ -6,8 +6,8 @@
 #
 # no post: step -- composite actions do not support post:
 # TODO https://github.com/actions/runner/issues/1478 -- once post: is supported, checkout/ will convert to composite and this sub-action will become a pure pass-through stub
-# with persist-credentials: false (the default), checkout.sh removes credentials before
-# exiting and no separate cleanup step is needed
+# with persist-credentials: false (the default), checkout.sh leaves no credentials behind,
+# however it exits, and no separate cleanup step is needed
 # callers who set persist-credentials: true must add an explicit cleanup step:
 #
 #   - uses: tianon/actions/checkout/cleanup@xxx
